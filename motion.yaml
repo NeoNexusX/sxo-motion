@@ -1,0 +1,123 @@
+# motion.yaml · 导出配置
+#
+# 要改输出，只改这个文件，不动代码。
+#
+#   uv run motion render              出 default 列的几组：web、wechat、video
+#   uv run motion render -p wechat    只出一组；多组用逗号：-p web,video
+#   uv run motion render --draft      出 draft 组（改完画面先看节奏），在 out/temp/draft/
+#   uv run motion gif                 只出 GIF
+#   uv run motion probe               核对 out/ 里每个成品的编码、尺寸、帧率、码率、体积
+#
+# out/ 下面四个目录：
+#   temp/     临时文件：草稿、单帧、联系表、3D 图层缓存。随时可以删
+#   web/      网页用的 WebM，1080p 和 720p 两档
+#   wechat/   公众号：每个小节一个文件夹放它的 GIF，外加封面和结尾图
+#   video/    1080p 视频：full/ 完整的一条，sections/ 按小节切开的几条
+#
+# 路径相对 out/。{scene} 是场景名（v08-opener），{section} 是小节名。
+# 用 --cut 换了时间轴时，{scene} 后面自动加 -<时间轴名>，不会覆盖原来的文件。
+#
+# 时间可以写秒数，也可以写场景 CUTS 里的节拍名，可带偏移："rack"、"end-0.2"、"duration"（片尾）。
+# 写节拍名，同一份小节在 25 s 的完整版和 15 s 的 GIF 版里都能用，改了 CUTS 里的节奏也会自动跟着走。
+
+default: [web, wechat, video]
+
+# ── 小节：片子按内容分成几节。GIF 和分段视频都按这里切 ─────────────────────
+# 每节从上一拍的标题完全退出之后开始（完整版的标题要 0.45 s 才退完，比 GIF 版慢），
+# 停在画面最完整的那一刻，下一拍的退场还没开始。hold：最后一帧多停几秒（写了就覆盖成品里的 hold）。
+sections:
+  - {name: 1-agent, to: rack}                            # S1 输入框 + S2 Agent 回答
+  - {name: 2-roi,   from: rack+0.3,   to: upload}        # S3 ROI 与 KMeans（跳过回答卡的退场）
+  - {name: 3-cdn,   from: upload+0.4, to: end-0.2}       # S4 上传上限 + CDN 加速
+  - {name: 4-end,   from: end+0.25,   hold: 1.5}         # S5 片尾：数字滚完就到头了，多停一会儿
+
+profiles:
+
+  # ── 网页 <video>：只要 WebM，两档分辨率，大屏 1080p，手机 720p ───────────
+  web:
+    video:
+      - {file: "web/{scene}-1080p.webm", codec: vp9, width: 1920, fps: 60, crf: 44, speed: 2}
+      - {file: "web/{scene}-720p.webm",  codec: vp9, width: 1280, fps: 60, crf: 44, speed: 2}
+
+  # ── 公众号：按小节分文件夹放 GIF，外加封面和结尾图 ──────────────────────
+  wechat:
+    poster:
+      - {file: "wechat/{scene}-cover-2.35x1.jpg", aspect: 2.35, width: 1080}   # 头条封面
+      - {file: "wechat/{scene}-cover-1x1.jpg",    aspect: 1,    width: 900}    # 次条封面、转发卡片
+      - {file: "wechat/{scene}-ending.png",       width: 1080}                 # 结尾图：片尾那一帧，16:9
+    gif:
+      - file: "wechat/{section}/{scene}-{section}.gif"
+        sections: true         # 每个小节一个 GIF；也可以只列几个：[1-agent, 3-cdn]
+        cut: gif               # 15 s 的紧凑版时间轴，没有胶片颗粒
+        width: 640             # 公众号会把过宽的 GIF 压到 640 宽，自己先缩好，免得它二次缩放出摩尔纹
+        fps: 20
+        dither: bayer
+        bayer_scale: 4
+        colors: 128
+        # 实测这 4 节（640 宽）的体积，每次只改一项：
+        #   当前设置                                   合计  9.5 MB 左右，每节 0.7–3.8 MB
+        #   colors: 256                                合计 12.3 MB
+        #   dither: sierra2_4a, colors: 256（最平滑）   合计 13.8 MB，最大一节 5.4 MB
+        #   fps: 12.5                                  合计  6.7 MB，每节都在 3 MB 以内，画面略卡
+        #   colors: 64                                 约少 1/4，聚类的颜色开始偏
+        #   width: 720                                 约多 1/4
+        fade: 0.3              # 首尾从黑场淡入、淡出到黑场，循环时接缝不跳
+        hold: 1                # 每节最后一帧多停 1 s 再循环：读得完，又几乎不占体积
+        max_mb: 10             # 公众号上限：10 MB（复制粘贴进编辑器是 3 MB）、300 帧、宽×高×帧数 2 亿
+        max_frames: 300
+        max_pixels: 200000000
+
+  # ── 视频：1080p。full/ 完整的一条，sections/ 按小节切开（都从同一遍渲染里编码） ──
+  video:
+    video:
+      - {file: "video/full/{scene}-1080p.mp4", codec: h264, width: 1920, fps: 60, crf: 18, preset: slow}
+      - file: "video/sections/{scene}-{section}-1080p.mp4"
+        sections: true
+        fade: 0.3              # 单独播放时首尾不突兀。写 0 就是原片里的一段，不淡入淡出
+        codec: h264
+        width: 1920
+        fps: 60
+        crf: 18
+        preset: slow
+
+  # ── 草稿：改完画面先看节奏 ──────────────────────────────────────────────
+  draft:
+    video:
+      - {file: "temp/draft/{scene}.mp4", codec: h264, width: 960, fps: 30, crf: 20, preset: veryfast}
+
+
+# ── 每一项可以写什么 ────────────────────────────────────────────────────────
+#
+# video（同一时间轴的视频共用一次渲染：按其中最大的宽度和帧率出帧，小的由 ffmpeg 缩小、抽帧、切段）
+#   codec     h264：MP4，哪里都能放 | vp9：WebM，体积更小
+#   width     宽度（偶数），高度按画面比例算
+#   fps       帧率。最好能整除最大的那个（60 → 30、20），抽出来的帧间隔才均匀
+#   crf       画质优先，体积随画面变。数字越小越清晰、越大。h264 常用 16–28，vp9 常用 24–45
+#   bitrate   码率优先：平均码率，如 4M、800k。体积 ≈ 码率 × 时长 ÷ 8。和 crf 二选一
+#   maxrate   和 crf 一起用：平时按画质编码，复杂的画面也不超过这个码率，网速慢时不卡
+#   bufsize   h264 计算峰值码率的窗口，默认 maxrate × 2
+#   preset    h264 编码速度：越慢，同样体积越清晰（veryfast、fast、medium、slow、veryslow）
+#   speed     vp9 编码速度 0–5：越小越慢、越好
+#
+# video 和 gif 都能写：
+#   cut       用哪份时间轴（默认 full）
+#   sections  true：按上面的小节每节一个文件（file 里要有 {section}）；也可以列名字只要其中几节
+#   from / to 不分小节时，只要其中一段
+#   fade      首尾从黑场淡入、淡出（秒）
+#   hold      最后一帧多停几秒
+#
+# poster
+#   t         取哪一刻（默认 duration，即最后一帧）
+#   aspect    按这个宽高比居中裁切：2.35、1，或加引号的 "16:9"（不加引号，YAML 会把 16:9 读成 969）
+#   width     输出宽度（默认不缩放）
+#   quality   jpg / webp 的质量（默认 92 / 86）
+#
+# gif（每节渲染两遍：先统计这一节自己的调色板，再用它量化）
+#   width     宽度
+#   fps       GIF 的帧间隔以 1/100 s 记，帧率用 10、12.5、20、25、50 才均匀
+#   colors    调色板颜色数，最多 256
+#   dither    抖动方式：sierra2_4a（误差扩散，渐变最平滑，体积最大）| bayer（有序抖动，体积小，
+#             最平缓的暗部渐变里有细网格纹）| none（不抖动，色带明显）
+#   bayer_scale   bayer 网格的粗细 0–5：越大越粗、文件越小
+#   stats     调色板按什么统计：full（整个画面）| diff（只统计变化的部分，动的东西颜色更准）
+#   max_mb / max_frames / max_pixels   超过就在输出里标出来（max_pixels 指宽 × 高 × 帧数）

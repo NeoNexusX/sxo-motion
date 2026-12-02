@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- 3D layer runner (driven by motion/three.py). Loads web3d/<m>.js, renders frame i at film time t = t0 + i / fps on
+     the GPU, and POSTs each frame as a transparent PNG straight from the WebGL canvas. No page screenshots. -->
+<meta charset="utf-8">
+<style>html, body { margin: 0; background: transparent; overflow: hidden }</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module">
+const q = new URLSearchParams(location.search)
+const [w, h, fps, n, t0] = ['w', 'h', 'fps', 'n', 't0'].map((k) => +q.get(k))
+const post = (path, body) => fetch(path, { method: 'POST', body })
+const params = JSON.parse(q.get('p') || '{}') // timing etc., owned by the scene
+try {
+  const THREE = await import('three')
+  const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h })
+  document.body.append(canvas)
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+  renderer.setPixelRatio(1)
+  renderer.setSize(w, h, false)
+  renderer.setClearColor(0x000000, 0)
+  const { default: setup } = await import(`./${q.get('m')}.js`)
+  const render = await setup({ THREE, renderer, width: w, height: h, params })
+  for (let i = 0; i < n; i++) {
+    render(t0 + i / fps)  // must be a pure function of t: no clock, no state carried between frames
+    await post(`/frame?i=${i}`, await new Promise((r) => canvas.toBlob(r, 'image/png')))
+  }
+  await post('/done', '')
+} catch (e) {
+  await post('/error', String((e && e.stack) || e))
+}
+</script>

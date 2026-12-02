@@ -1,0 +1,21 @@
+# 依赖和环境（uv sync 重新生成）
+.venv/
+venv/
+
+# 渲染结果；临时文件（草稿、单帧、3D 图层缓存）在 out/temp/。都可以随时删除、重新生成
+out/
+
+# Python 和工具的缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 系统和编辑器产生的文件
+.DS_Store
+Thumbs.db
+._*
+.vscode/
+.idea/
+*.swp
