@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: light-style-web-header
+expected_outcome: |
+  新片子 dataset-collections，浅色底，和浅色新闻页协调；设计文档写明了风格的理由；只导出了网页用的 WebM（1080p 和 720p）；时长不超过 15 s；交付前看过画面。
+context:
+  scaffold_script: place-files.sh

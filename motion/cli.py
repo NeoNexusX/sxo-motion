@@ -4,7 +4,7 @@
   motion gif    [scene ...] [-p PROFILE,...] [--cut NAME] [--jobs N] [--open]
   motion still  [scene] t [t ...] [--width 1920] [--sheet] [--cut NAME]
   motion probe
-  motion assets [--out DIR]
+  motion peek   FILE [FILE ...] [--n 12] [--edges]
 
 What `render` and `gif` write is described in motion.yaml: the film's sections, and named profiles of videos,
 posters and GIFs, each output with its own file name, size, frame rate and quality (the comments there explain every
@@ -16,11 +16,13 @@ ffmpeg process encodes every video from it, scaling down, dropping frames and cu
 posters are frames of the same renders. A GIF renders its own frames (its cut, width and frame rate), section by
 section, each twice: once to build the section's own palette and once to quantise with it.
 
-A scene may define several cuts of the same pictures (`CUTS` + `use_cut`, see scenes/v08-opener.py): timelines with
-their own duration and beats. An output plays the cut it names, by default "full"; --cut plays another one in every
-output and adds "-<cut>" to the scene name in its file names. Times in the config (section bounds, poster moments)
-are seconds or beats of the cut: "rack", "end-0.2" (a (start, length) beat stands for its start), "duration". Named
-by beats, one list of sections fits every cut.
+A scene is scenes/<name>.py with SIZE, FPS, DURATION and frame(canvas, t), a pure function of t (the whole contract:
+.claude/skills/motion-film/). It may define several cuts of the same pictures (CUTS + use_cut): timelines with their
+own duration and beats. An output plays the cut it names, by default "full", or the scene's own timeline when the
+scene has no such cut; --cut plays another one in every output and adds "-<cut>" to the scene name in its file names.
+It may define SECTIONS, its chapters: [{"name", "from", "to", "hold"}], bounds in beats or seconds; an output with
+`sections: true` writes one file per section. Times are seconds or beats of the cut: "rack", "end-0.2" (a (start,
+length) beat stands for its start), "duration". Named by beats, one list of sections fits every cut.
 """
 import argparse
 import collections
@@ -93,9 +95,8 @@ def seconds(o, *keys):
     return all(type(o.get(k, 0)) in (int, float) and o.get(k, 0) >= 0 for k in keys)
 
 
-def check(kind, o, where, sections):
-    """Stop on a value that cannot work, naming the entry, before anything renders. `sections`: the names the config
-    defines."""
+def check(kind, o, where):
+    """Stop on a value that cannot work, naming the entry, before anything renders."""
     def need(ok, msg):
         if not ok:
             sys.exit(f"{where}: {msg}")
@@ -111,8 +112,8 @@ def check(kind, o, where, sections):
     need(fps is None or (type(fps) in (int, float) and fps > 0), "fps: frames per second")
     if kind in ("video", "gif"):
         picked = o.get("sections")
-        need(picked in (None, True, False) or (isinstance(picked, list) and set(map(str, picked)) <= sections),
-             f"sections: true (all of them) or a list of names from {', '.join(sorted(sections)) or 'none: the config defines no sections'}")
+        need(picked in (None, True, False) or (isinstance(picked, list) and picked),
+             "sections: true (all of the scene's SECTIONS) or a list of their names")
         need(not picked or not {"from", "to"} & set(o), "sections or from / to, not both")
         need(not picked or "{section}" in o["file"], "file: needs {section}, one file per section")
         need(picked or "{section}" not in o["file"], "file: {section} without sections")
@@ -153,15 +154,8 @@ def load_config(path):
         sys.exit(f"{path.name}: no profiles")
     if isinstance(cfg.get("default"), str):  # default: web, wechat
         cfg["default"] = [d.strip() for d in cfg["default"].split(",")]
-    sections = cfg.setdefault("sections", []) or []
-    if not isinstance(sections, list):
-        sys.exit(f"{path.name}: sections: a list of {{name, from, to, hold}}")
-    for i, s in enumerate(sections):
-        if not (isinstance(s, dict) and "name" in s and not set(s) - SECTION_KEYS and seconds(s, "hold")):
-            sys.exit(f"{path.name}: sections[{i}]: name, and optionally from, to, hold (seconds)")
-    names = {str(s["name"]) for s in sections}
-    if len(names) < len(sections):
-        sys.exit(f"{path.name}: sections need different names")
+    if "sections" in cfg:
+        sys.exit(f"{path.name}: sections belong to the scene now: SECTIONS = [{{\"name\": ..., \"from\": ..., \"to\": ...}}]")
     for name, p in profiles.items():
         if not isinstance(p, dict | None):
             sys.exit(f"{path.name}: {name}: a profile maps video / poster / gif to outputs")
@@ -169,11 +163,10 @@ def load_config(path):
             if kind not in KEYS:
                 sys.exit(f"{path.name}: {name}: unknown section {kind!r} (video, poster, gif)")
             for i, o in enumerate(entries(items)):
-                check(kind, o, f"{path.name}: {name}.{kind}[{i}]", names)
+                check(kind, o, f"{path.name}: {name}.{kind}[{i}]")
     for name in cfg.get("default") or []:
         if name not in profiles:
             sys.exit(f"{path.name}: default: no profile {name!r}")
-    cfg["sections"] = sections
     return cfg
 
 
@@ -219,16 +212,22 @@ def apply_cut(scene, cut):
     return cut
 
 
-def pick_cut(scene, cut, where):
-    """The cut an output plays: the one it names, else "full". None for a scene without cuts (its only timeline)."""
+def pick_cut(scene, cut, where, strict=False):
+    """The cut an output plays: the one it names, else "full"; None means the timeline the scene loads with. A cut the
+    config names but the scene lacks falls back to that (profiles fit every scene); one asked for with --cut must
+    exist (strict)."""
     cuts = getattr(scene, "CUTS", {})
-    if not cuts:
-        return None
-    if cut is None:
-        return "full" if "full" in cuts else None
-    if cut not in cuts:
-        sys.exit(f"{where}: cut {cut!r}: this scene has {', '.join(sorted(cuts))}")
-    return cut
+    if cut is not None and cut not in cuts:
+        if strict:
+            sys.exit(f"{where}: cut {cut!r}: this scene has {', '.join(sorted(cuts)) or 'no cuts'}")
+        if (cut, id(scene)) not in _NOTED:
+            _NOTED.add((cut, id(scene)))
+            print(f"note: the scene has no cut {cut!r}; outputs asking for it play its own timeline")
+        cut = None
+    return cut if cut is not None else "full" if "full" in cuts else None
+
+
+_NOTED = set()
 
 
 BEAT = re.compile(r"([A-Za-z_]\w*)\s*(?:([+-])\s*(\d+(?:\.\d*)?|\.\d+))?")
@@ -254,12 +253,28 @@ def moment(scene, cut, v, where):
     return t
 
 
+def scene_sections(scene, path):
+    """The scene's SECTIONS, checked: [{"name", "from", "to", "hold"}], bounds in beats or seconds."""
+    sections = getattr(scene, "SECTIONS", None) or []
+    for i, s in enumerate(sections):
+        if not (isinstance(s, dict) and "name" in s and not set(s) - SECTION_KEYS and seconds(s, "hold")):
+            sys.exit(f"{path.name}: SECTIONS[{i}]: a dict with name, and optionally from, to, hold (seconds)")
+    if len({str(s["name"]) for s in sections}) < len(sections):
+        sys.exit(f"{path.name}: SECTIONS need different names")
+    return sections
+
+
 def spans(scene, cut, o, sections, where):
     """(section, start, end, hold) for each file a video or GIF output writes, in seconds of the cut: one per section
-    it is cut into, else one for the whole cut (or its from / to). A section's own hold wins over the output's."""
+    of the scene when the output is cut into sections, else one for the whole cut (or its from / to). A section's own
+    hold wins over the output's. A scene without SECTIONS gives sectioned outputs one section, "all"."""
     if o.get("sections"):
+        names = [str(s["name"]) for s in sections]
+        if o["sections"] is not True and (missing := [str(n) for n in o["sections"] if str(n) not in names]):
+            sys.exit(f"{where}: sections {', '.join(missing)}: the scene has {', '.join(names) or 'no SECTIONS'}")
         picked = [s for s in sections if o["sections"] is True or str(s["name"]) in map(str, o["sections"])]
         items = [(str(s["name"]), s.get("from", 0), s.get("to", "duration"), s.get("hold", o.get("hold", 0))) for s in picked]
+        items = items or [("all", 0, "duration", o.get("hold", 0))]
     else:
         items = [(None, o.get("from", 0), o.get("to", "duration"), o.get("hold", 0))]
     out = []
@@ -404,11 +419,14 @@ def pipe_frames(pool, times, cmd, label, jobs):
     return time.time() - t0
 
 
-def export(name, sections, outs, override, jobs):
+def export(name, outs, override, jobs):
     """Write the outputs (kind, where, entry) for one scene: one render pass per cut for its videos and posters,
     then each GIF. Returns the files written."""
     path = scene_path(name)
+    if not path.exists():
+        sys.exit(f"{rel(path)}: no such scene (scenes: {', '.join(all_scenes()) or 'none yet'})")
     scene, _ = load(path)
+    sections = scene_sections(scene, path)
     timelines = {}  # cut -> the scene switched to that cut, to resolve config times
 
     def timeline(cut):
@@ -420,7 +438,7 @@ def export(name, sections, outs, override, jobs):
     passes, gifs = collections.defaultdict(list), []
     for kind, where, o in outs:
         own = pick_cut(scene, o.get("cut"), where)
-        cut = pick_cut(scene, override, "--cut") if override else own
+        cut = pick_cut(scene, override, "--cut", strict=True) if override else own
         stem = path.stem if cut == own else f"{path.stem}-{cut}"
         # every time resolves now: a typo in a section stops the run before minutes of rendering, not after them
         when = (moment(timeline(cut), cut, o.get("t", "duration"), where) if kind == "poster"
@@ -596,27 +614,41 @@ def probe():
             print(describe(f))
 
 
-def assets(out):
-    """Rebuild assets/kmeans.png and assets/inferno-g.png from the homepage gallery (1000x516 RGBA PNGs on the CDN):
-    kmeans as is; the viridis ion image re-mapped to inferno with gamma 2.4 so it glows on black."""
-    import urllib.request
-
-    get = lambda u: urllib.request.urlopen(u, timeout=30).read()
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "kmeans.png").write_bytes(get("https://cdn.neonexus.top/docs/20260826173023945.png"))
-    src = skia.Image.MakeFromEncoded(skia.Data(get("https://cdn.neonexus.top/docs/20260826173023933.png")))
-    px = src.toarray(colorType=skia.kRGBA_8888_ColorType)  # unpremultiplied
-    lut = lambda s: np.array([np.interp(np.linspace(0, len(s) - 1, 256), np.arange(len(s)), [c[i] for c in s]) for i in range(3)]).T
-    # the same 8 stops as the site's colormapLut.ts
-    viridis = lut([[68, 1, 84], [72, 35, 116], [64, 74, 138], [49, 104, 142], [38, 130, 142], [31, 157, 137], [108, 206, 89], [254, 231, 37]])
-    inferno = lut([[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]])
-    rgb = px[..., :3].reshape(-1, 3).astype(np.float64)
-    keys, inv = np.unique(rgb, axis=0, return_inverse=True)  # nearest viridis entry = intensity index
-    idx = np.array([np.argmin(((viridis - k) ** 2).sum(1)) for k in keys])[inv.ravel()]
-    g = np.clip(np.trunc((idx / 255) ** 2.4 * 255), 0, 255).astype(int)
-    px[..., :3] = np.trunc(inferno[g]).reshape(px.shape[0], px.shape[1], 3).astype(np.uint8)
-    save(skia.Image.fromarray(px, alphaType=skia.kUnpremul_AlphaType), out / "inferno-g.png")
-    print("wrote kmeans.png, inferno-g.png ->", out)
+def peek(f, n=12, edges=False):
+    """Contact sheet of a rendered video or GIF -> out/temp/peek/<name>.png, each frame labelled with its time: n
+    evenly spaced frames (first and last included), or with edges the first and last 0.6 s, where fades, holds and
+    section seams show. Made to be looked at before calling an output done."""
+    if not f.exists():
+        sys.exit(f"{f}: no such file")
+    m = next(gen := imageio_ffmpeg.read_frames(str(f)))
+    gen.close()
+    (w, h), fps = m["size"], m["fps"]
+    log = subprocess.run([FFMPEG, "-hide_banner", "-i", str(f), "-map", "0:v", "-c", "copy", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    total = int(re.findall(r"frame=\s*(\d+)", log)[-1])
+    if edges:
+        k = round(0.15 * fps)
+        idx = [min(total - 1, i * k) for i in range(5)] + [max(0, total - 1 - i * k) for i in reversed(range(5))]
+    else:
+        idx = [round(i * (total - 1) / max(1, n - 1)) for i in range(min(n, total))]
+    idx = sorted(set(idx))
+    tw, th = 384, even(384 * h / w)
+    expr = "+".join(f"eq(n\\,{i})" for i in idx)
+    raw = subprocess.run([FFMPEG, "-v", "error", "-i", str(f), "-vf", f"select='{expr}',scale={tw}:{th},format=rgba",
+                          "-fps_mode", "passthrough", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    shots = [raw[i:i + tw * th * 4] for i in range(0, len(raw), tw * th * 4)]
+    cols = 5 if edges else min(6, len(idx))
+    rows = math.ceil(len(shots) / cols)
+    surf = skia.Surface(cols * (tw + 8) + 8, rows * (th + 30) + 8)
+    c = surf.getCanvas()
+    c.clear(gfx.color("#18181b"))
+    for j, (i, buf) in enumerate(zip(idx, shots)):
+        x, y = 8 + (j % cols) * (tw + 8), 8 + (j // cols) * (th + 30)
+        c.drawImage(to_image(buf, tw, th), x, y)
+        text(c, x, y + th + 18, f"{i / fps:.2f} s  #{i}", 13, color="#a1a1aa", mono=True)
+    out = TEMP / "peek" / f"{f.stem}{'-edges' if edges else ''}.png"
+    save(surf.makeImageSnapshot(), out)
+    print(f"{rel(out)}   ({rel(f)}: {total} frames {w}x{h} @{fps:g}fps)")
 
 
 def main(argv=None):
@@ -639,8 +671,10 @@ def main(argv=None):
     s.add_argument("--jobs", "-j", type=int, default=os.cpu_count())
     s.add_argument("--cut", help="another timeline for the same pictures, if the scene defines CUTS")
     sub.add_parser("probe", help="codec, size, frame rate, duration, bit rate and file size of every deliverable in out/")
-    a = sub.add_parser("assets", help="rebuild assets/ from the homepage gallery on the CDN")
-    a.add_argument("--out", type=pathlib.Path, default=gfx.ASSETS)
+    k = sub.add_parser("peek", help="contact sheet of an output video or GIF -> out/temp/peek/, to look at what was made")
+    k.add_argument("files", nargs="+", type=pathlib.Path, help="paths, or paths relative to out/")
+    k.add_argument("--n", type=int, default=12, help="evenly spaced frames, first and last included (default 12)")
+    k.add_argument("--edges", action="store_true", help="the first and last 0.6 s instead: fades, holds, section seams")
     o = ap.parse_args(argv)
 
     if o.cmd in ("render", "gif"):
@@ -655,7 +689,10 @@ def main(argv=None):
         outs = select(cfg, names, {"gif"} if gifs_only else set(KEYS))
         if not outs:
             sys.exit(f"nothing to write: no {'GIF' if gifs_only else 'output'} in {', '.join(names)}")
-        files = [f for name in (o.scenes or all_scenes()) for f in export(name, cfg["sections"], outs, o.cut, o.jobs)]
+        scenes = o.scenes or all_scenes()
+        if not scenes:
+            sys.exit("no scenes yet: write scenes/<name>.py (the skill in .claude/skills/motion-film/ shows how)")
+        files = [f for name in scenes for f in export(name, outs, o.cut, o.jobs)]
         if o.open and files and sys.platform == "darwin":
             subprocess.run(["open", str(files[0])])
     elif o.cmd == "still":
@@ -664,8 +701,9 @@ def main(argv=None):
         still(name, [float(t) for t in args], o.width, o.jobs, o.cut, o.sheet)
     elif o.cmd == "probe":
         probe()
-    elif o.cmd == "assets":
-        assets(o.out)
+    elif o.cmd == "peek":
+        for f in o.files:
+            peek(f if f.exists() else OUT / f, o.n, o.edges)
 
 
 if __name__ == "__main__":

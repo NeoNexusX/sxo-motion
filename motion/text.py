@@ -14,7 +14,7 @@ import uharfbuzz as hb
 
 from .gfx import ASSETS, color
 
-SANS, MONO = "Poppins", "JetBrainsMono"  # assets/fonts/<Family>-<weight>.woff2|.ttf|.otf
+SANS, MONO = "Poppins", "JetBrainsMono"  # assets/fonts/<Family>-<weight>.woff2|.ttf|.otf; a scene may pick others
 FALLBACK = ("PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei",  # CJK: first installed wins
             "Apple Symbols", "Noto Sans Symbols 2", "Segoe UI Symbol")
 
@@ -50,6 +50,19 @@ def face(family, weight=400):
 def chain(mono, weight):
     """The CSS font-family list, resolved: primary font, then the installed fallbacks."""
     return tuple(tf for tf in (face(MONO if mono else SANS, weight), *(face(f, weight) for f in FALLBACK)) if tf is not None)
+
+
+def use_fonts(sans=None, mono=None):
+    """The film's typefaces, by family name: files in assets/fonts/<Family>-<weight>.woff2 first, then installed fonts.
+    Call it at the top of a scene, before anything is drawn; CJK and symbols still fall back per character."""
+    global SANS, MONO
+    for name in (sans, mono):
+        if name and not (face(name, 400) or face(name, 600)):
+            raise SystemExit(f"font {name!r}: neither in assets/fonts/ nor installed")
+    SANS, MONO = sans or SANS, mono or MONO
+    chain.cache_clear()
+    shape.cache_clear()
+    _layout.cache_clear()
 
 
 _OUTLINES = {b"glyf", b"loca", b"CFF ", b"CFF2", b"sbix", b"CBDT", b"CBLC", b"EBDT", b"EBLC", b"SVG ", b"hdmx", b"VORG"}

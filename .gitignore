@@ -5,6 +5,14 @@ venv/
 # 渲染结果；临时文件（草稿、单帧、3D 图层缓存）在 out/temp/。都可以随时删除、重新生成
 out/
 
+# 具体内容：每支片子的代码、设计文档、专用素材和 3D 模块都不入库。仓库里只留框架：
+# 引擎 motion/、输出规格 motion.yaml、skill（.claude/skills/）、品牌素材、3D 运行页和 three.js
+scenes/*
+!scenes/.gitkeep
+assets/*/
+!assets/fonts/
+web3d/*.js
+
 # Python 和工具的缓存
 __pycache__/
 *.pyc

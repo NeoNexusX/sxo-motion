@@ -1,14 +1,14 @@
 """Real 3D layers with three.js.
 
-A 3D element is an ES module in web3d/<name>.js (see web3d/globe.js). It is rendered once on the GPU by a
+A 3D element is an ES module in web3d/<name>.js. It is rendered once on the GPU by a
 headless Chromium: frames come straight off the WebGL canvas as transparent PNGs (no page screenshots) into
 out/temp/three/<name>-<hash>/, keyed by the module, the runner, the vendored files, size, fps, time window and
 params, so editing any of them re-renders it and nothing else does. Scenes then composite the frames like footage:
 
-    globe = Three("globe", 860, 860, start=8.05, end=12.9, spread=10.1, open=11.15)   # design units; film seconds
+    orb = Three("orb", 860, 860, start=8.0, end=12.9, pulse=10.1)   # design units; film seconds
     def frame(c, t):
-        if globe.active(t):
-            globe.draw(c, t, x, y, alpha=0.9)
+        if orb.active(t):
+            orb.draw(c, t, x, y, alpha=0.9)
 
 start / end bound the film seconds the layer is on screen (only those frames are rendered). The keyword
 arguments reach the module as setup({ THREE, renderer, width, height, params }), and its render(t) receives

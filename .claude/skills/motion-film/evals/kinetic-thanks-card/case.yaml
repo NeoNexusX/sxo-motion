@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: kinetic-thanks-card
+expected_outcome: |
+  新片子 thanks-roi，只用文字和简单的形状（没有界面截图和 3D），10 s 以内；致谢对象和内容准确；导出了公众号用的 GIF（在限制以内）和结尾图；文字在手机上的显示尺寸下读得清；交付前看过画面。
+context:
+  scaffold_script: place-files.sh

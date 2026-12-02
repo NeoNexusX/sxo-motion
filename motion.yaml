@@ -17,19 +17,15 @@
 # 路径相对 out/。{scene} 是场景名（v08-opener），{section} 是小节名。
 # 用 --cut 换了时间轴时，{scene} 后面自动加 -<时间轴名>，不会覆盖原来的文件。
 #
-# 时间可以写秒数，也可以写场景 CUTS 里的节拍名，可带偏移："rack"、"end-0.2"、"duration"（片尾）。
-# 写节拍名，同一份小节在 25 s 的完整版和 15 s 的 GIF 版里都能用，改了 CUTS 里的节奏也会自动跟着走。
+# 时间（from、to、t）可以写秒数，也可以写场景 CUTS 里的节拍名，可带偏移："intro"、"end-0.2"、"duration"（片尾）。
+# 写节拍名，同一份小节在完整版和 GIF 版里都能用，改了 CUTS 里的节奏也会自动跟着走。
 
 default: [web, wechat, video]
 
-# ── 小节：片子按内容分成几节。GIF 和分段视频都按这里切 ─────────────────────
-# 每节从上一拍的标题完全退出之后开始（完整版的标题要 0.45 s 才退完，比 GIF 版慢），
-# 停在画面最完整的那一刻，下一拍的退场还没开始。hold：最后一帧多停几秒（写了就覆盖成品里的 hold）。
-sections:
-  - {name: 1-agent, to: rack}                            # S1 输入框 + S2 Agent 回答
-  - {name: 2-roi,   from: rack+0.3,   to: upload}        # S3 ROI 与 KMeans（跳过回答卡的退场）
-  - {name: 3-cdn,   from: upload+0.4, to: end-0.2}       # S4 上传上限 + CDN 加速
-  - {name: 4-end,   from: end+0.25,   hold: 1.5}         # S5 片尾：数字滚完就到头了，多停一会儿
+# 这份配置对所有片子通用，不写任何一支片子的具体内容。
+# 片子自己的小节写在场景文件里：SECTIONS = [{"name": "1-intro", "to": "beat"}, ...]。
+# 下面 sections: true 的成品按场景的小节每节出一个文件；场景没写小节，就整条出一个，小节名是 all。
+# cut: gif 也一样：场景有 gif 这份时间轴就用它，没有就用场景本来的时间轴。
 
 profiles:
 
@@ -101,7 +97,7 @@ profiles:
 #
 # video 和 gif 都能写：
 #   cut       用哪份时间轴（默认 full）
-#   sections  true：按上面的小节每节一个文件（file 里要有 {section}）；也可以列名字只要其中几节
+#   sections  true：按场景的 SECTIONS 每节一个文件（file 里要有 {section}）；也可以列名字只要其中几节
 #   from / to 不分小节时，只要其中一段
 #   fade      首尾从黑场淡入、淡出（秒）
 #   hold      最后一帧多停几秒
