@@ -17,8 +17,8 @@
 
 1. **目标和内容**：给谁看、放在哪、多长、必须出现什么。SXO 的内容通常来自前端项目 SpatialXomics 的新闻和界面。
 2. **设计**：`scenes/<名>.md` 写分镜、小节、视觉语言和占位数据。
-3. **场景**：`scenes/<名>.py`，从 skill 里的骨架（`assets/scene_template.py`）开始。
-4. **预览**：`still --sheet` 出 20 格联系表，`still` 出单帧，`render --draft` 出草稿。
+3. **场景**：先选风格（skill 的 `styles/`：Apple、Google、亮色融合），再从这种风格的骨架 `assets/templates/<风格>.py` 开始，用它的组件 `motion.styles.<风格>` 画。
+4. **预览**：`still --sheet` 出 20 格联系表，`still` 出单帧，`text` 列出全片的字和字号；`example` 出给人看的小样（只渲染改到的那一节）。每次修改先出 example，确认了再导出。
 5. **导出**：`render` 按 motion.yaml 出全部成品。同一份时间轴只渲染一遍，所有视频在同一个 ffmpeg 进程里编码；GIF 每节单独渲染，各用自己的调色板。
 6. **核对**：`probe` 看规格，`peek` 看成品的画面，特别是每个小节的首尾。
 
@@ -42,6 +42,9 @@
 uv sync                                      # 首次安装
 uv run motion still --sheet <名>             # 20 格联系表，一张图看完全片 → out/temp/frames/
 uv run motion still <名> 1.5 6.2             # 单帧 → out/temp/frames/
+uv run motion text <名>                      # 全片能读到的字：字号、出现时段；字号有几档、最忙的一帧多少字
+uv run motion example <名> [节 ...]          # 小样：只渲染这几节，960 宽的 MP4 和联系表 → out/temp/example/
+uv run motion shot <网址> assets/<名>/x.png  # 把网页（线上站点、文档、本地前端）截成素材
 uv run motion render <名> --draft --open     # 草稿：960×540、30 fps → out/temp/draft/，完成后打开
 uv run motion render <名>                    # 出 motion.yaml 里 default 列的几组：web、wechat、video
 uv run motion render <名> -p wechat          # 只出一组；多组用逗号：-p web,video
@@ -50,7 +53,7 @@ uv run motion probe                          # 列出 out/ 里每个成品的编
 uv run motion peek <文件> [--edges]          # 成品的抽帧联系表，每格标着时间；--edges 只看首尾 0.6 s
 ```
 
-不写片名时，`render` 和 `gif` 会把 `scenes/` 里的每一支都出一遍。`render`、`gif`、`still` 都接受 `--cut 名称`（换一份时间轴，文件名加 `-名称`）；`render`、`gif` 还接受 `--config 文件`（换一份输出配置，比如试参数时不动正式的那份）。
+不写片名时，`render` 和 `gif` 会把 `scenes/` 里的每一支都出一遍。`render`、`gif`、`still`、`text`、`example` 都接受 `--cut 名称`（换一份时间轴，文件名加 `-名称`）；`render`、`gif` 还接受 `--config 文件`（换一份输出配置，比如试参数时不动正式的那份）。
 
 参考用时（10 核 M5，一支 25 s 的 1080p60 片子）：出全部默认成品约 70 s，瓶颈在 VP9；草稿 3 s；联系表首次约 9 s（含 3D 图层），之后 1 s 以内；3D 图层第一次渲染约 9 s，之后读缓存。
 
@@ -61,7 +64,7 @@ out/
 ├─ web/      网页 <video>：<名>-1080p.webm、<名>-720p.webm（VP9）
 ├─ wechat/   公众号：<节>/<名>-<节>.gif（每节一个文件夹），<名>-cover-2.35x1.jpg、<名>-cover-1x1.jpg、<名>-ending.png
 ├─ video/    1080p H.264：full/<名>-1080p.mp4，sections/<名>-<节>-1080p.mp4
-└─ temp/     草稿、单帧、联系表、peek 抽帧图、3D 图层缓存：随时可以删
+└─ temp/     小样（example）、草稿、单帧、联系表、peek 抽帧图、3D 图层缓存：随时可以删
 ```
 
 规格都在 [motion.yaml](motion.yaml)，每个键的说明在文件末尾。各平台的限制、GIF 压缩的实测数据和核对清单见 skill 的 [references/outputs.md](.claude/skills/motion-film/references/outputs.md)。
@@ -91,10 +94,13 @@ motion/                 引擎
   gfx.py                Skia 绘图：CSS 颜色、盒子（背景、边框、阴影）、CSS 渐变、图层（透明度、模糊、亮度、混合）、
                         遮罩、CSS 3D 透视 css3d()、SVG、图片、噪点，once() 缓存不变的层
   text.py               文字：HarfBuzz 整形、字体回退、字间距、断行，字形按轮廓绘制；use_fonts() 换字体
+  data.py               数据图：平台的色标，从截图或导出图反查强度、取聚类分区、掩膜运算，回到原始像素网格，重新上色
+  styles/               风格组件：apple.py、google.py、bright.py（tokens 和调好参数的招牌镜头），__init__ 里是官网和字标
+  icons.py              重画界面用的线性图标
   three.py              3D 图层：three.js 模块 → GPU 渲染 → 缓存 → 合成
-  cli.py                命令行：读 motion.yaml、并行出帧、管道编码、GIF、封面裁切、单帧、联系表、核对、peek
+  cli.py                命令行：读 motion.yaml、并行出帧、管道编码、GIF、封面裁切、单帧、联系表、文字清单、核对、peek
 motion.yaml             输出规格：web、wechat、video、draft 四组，和具体片子无关
-.claude/skills/motion-film/   给 agent 的 skill：流程、约定、参考资料、场景骨架、设计文档模板
+.claude/skills/motion-film/   给 agent 的 skill：流程、风格指南（styles/）、参考资料、各风格的骨架、设计文档模板
 AGENTS.md、CLAUDE.md    agent 的入口
 web3d/index.html        3D 渲染页：逐帧调用 render(t)，直接从 WebGL 画布取出 PNG 回传
 web3d/vendor/           three.js 0.187 和 Natural Earth 陆地轮廓（公有领域），渲染时不访问网络
@@ -115,9 +121,10 @@ out/                    成品和临时文件
 - 坐标用设计单位（默认 1280×720），渲染时按输出尺寸缩放。同一个场景既能出草稿，也能出 1080p 成品。
 - 缓动统一写 `P(t, 开始, 时长, E.xxx)`，弹簧统一写 `S(t, 开始, 刚度, 阻尼)`。
 - 一拍的时间点集中写在 `CUTS` 里，画面代码只引用名字；改节奏只动数字，不碰画面代码。
-- 不变的层（氛围光、暗角、虚化背景）用 `once()`，每个进程只栅格化一次。带模糊的层要给 `bounds`，只算需要的区域。
+- 不变的层（背景、静止的界面、画好的数据图）用 `once()`，每个进程只栅格化一次。带模糊的层要给 `bounds`，只算需要的区域。
 - 改文案不用手调坐标。文字宽度是实时测的，居中、右对齐和换行会跟着变。
-- 片子自己的图放 `assets/<名>/`，用 `image("<名>/x.png")` 取。
+- 片子自己的图放 `assets/<名>/`，用 `image("<名>/x.png")` 取。数据图用 `motion.data` 加工：从平台的截图或导出图取出数据，重新上色、裁切，或以真实数据为蓝本生成（见 skill 的 references/content.md）。
+- 颜色、字号、缓动从风格组件里取（`A.TYPE.title`、`A.EASE.enter`），画面代码不写死数字；`motion text` 量出全片实际用到的字号。
 
 ## 时间轴和小节
 

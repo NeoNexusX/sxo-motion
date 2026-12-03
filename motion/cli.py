@@ -3,6 +3,9 @@
   motion render [scene ...] [-p PROFILE,...] [--draft] [--cut NAME] [--jobs N] [--open]
   motion gif    [scene ...] [-p PROFILE,...] [--cut NAME] [--jobs N] [--open]
   motion still  [scene] t [t ...] [--width 1920] [--sheet] [--cut NAME]
+  motion example [scene] [section ...] [--from T] [--to T] [--cut NAME] [--width 960] [--fps 30] [--open]
+  motion text   [scene] [--fps 10] [--cut NAME]
+  motion shot   URL FILE [--width 1440] [--height 900] [--scale 2] [--wait 6000]
   motion probe
   motion peek   FILE [FILE ...] [--n 12] [--edges]
 
@@ -32,6 +35,7 @@ import multiprocessing as mp
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +48,8 @@ import yaml
 
 from . import gfx, three
 from .text import text
+
+textmod = importlib.import_module(".text", __package__)  # the module: the package's own `text` is the function
 
 ROOT, OUT, TEMP = gfx.ROOT, gfx.OUT, gfx.TEMP
 SCENES, CONFIG = ROOT / "scenes", ROOT / "motion.yaml"
@@ -580,16 +586,175 @@ def still(name, times, width, jobs, cut, sheet=False):
             save(img, f)
             print(rel(f))
         return
+    f = TEMP / "frames" / f"{stem}-sheet.png"
+    contact_sheet([(f"{t:.2f} s", img) for t, img in zip(times, imgs)], w, h, f, cols)
+    print(rel(f))
+
+
+def contact_sheet(shots, w, h, f, cols=5):
+    """Labelled frames [(label, image)] in a grid of w x h cells (scaled to fit) -> the PNG f."""
+    rows = math.ceil(len(shots) / cols)
     surf = skia.Surface(cols * (w + 8) + 8, rows * (h + 30) + 8)
     c = surf.getCanvas()
     c.clear(gfx.color("#18181b"))
-    for i, (t, img) in enumerate(zip(times, imgs)):
+    for i, (label, img) in enumerate(shots):
         x, y = 8 + (i % cols) * (w + 8), 8 + (i // cols) * (h + 30)
-        c.drawImage(img, x, y)
-        text(c, x, y + h + 18, f"{t:.2f} s", 13, color="#a1a1aa", mono=True)
-    f = TEMP / "frames" / f"{stem}-sheet.png"
+        if (img.width(), img.height()) == (w, h):
+            c.drawImage(img, x, y)
+        else:
+            c.drawImageRect(img, skia.Rect.MakeXYWH(x, y, w, h), gfx.MIPMAP, None)
+        text(c, x, y + h + 18, label, 13, color="#a1a1aa", mono=True)
     save(surf.makeImageSnapshot(), f)
-    print(rel(f))
+
+
+def example(name, sections, start, end, cut, width, fps, jobs):
+    """A quick look to show before exporting anything: a small MP4 of the film, of some of its sections (one file
+    each) or of the span start..end, and a contact sheet of 10 of the same frames -> out/temp/example/. Only the
+    frames of that part are rendered, so a change can be seen in seconds. Returns the files written."""
+    path = scene_path(name)
+    if not path.exists():
+        sys.exit(f"{rel(path)}: no such scene (scenes: {', '.join(all_scenes()) or 'none yet'})")
+    scene, _ = load(path)
+    cut = pick_cut(scene, cut, "--cut", strict=bool(cut))
+    apply_cut(scene, cut)
+    stem = path.stem if cut in (None, "full") else f"{path.stem}-{cut}"
+    if sections:
+        known = {str(s["name"]): s for s in scene_sections(scene, path)}
+        if missing := [s for s in sections if s not in known]:
+            sys.exit(f"sections {', '.join(missing)}: the scene has {', '.join(known) or 'no SECTIONS'}")
+        parts = [(s, known[s].get("from", 0), known[s].get("to", "duration")) for s in sections]
+    else:
+        parts = [(None, start or 0, end or "duration")]
+    num = lambda v: float(v) if isinstance(v, str) and re.fullmatch(r"\d+(\.\d*)?|\.\d+", v) else v
+    parts = [(s, at(scene, cut, num(a), s or "--from"), at(scene, cut, num(b), s or "--to")) for s, a, b in parts]
+    for s, t0, t1 in parts:
+        if not 0 <= t0 < t1 <= scene.DURATION + 1e-9:
+            sys.exit(f"{s or 'from / to'}: {t0:g}-{t1:g} s is not inside the {scene.DURATION:g} s cut")
+    r = Renderer(path, width, fps, cut)  # in this process first: renders missing 3D layers before the workers start
+    w, h = r.w, r.h
+    sh = (384, even(384 * h / w))
+    files = []
+    with mp.get_context("spawn").Pool(jobs, _init, (str(path), width, fps, cut)) as pool:
+        for s, t0, t1 in parts:
+            times = [t0 + i / fps for i in range(max(1, round((t1 - t0) * fps)))]
+            keep = {min(len(times) - 1, int((j + 0.5) * len(times) / 10)) for j in range(10)}  # the middle of each tenth
+            whole = s is None and (t0, t1) == (0, scene.DURATION)
+            f = TEMP / "example" / f"{stem}{'-' + s if s else '' if whole else f'@{t0:.2f}-{t1:.2f}'}.mp4"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            vf = f"scale={even(w)}:{even(h)}:flags=lanczos+accurate_rnd:out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAG}"
+            cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", *raw_input_args(w, h, fps), "-vf", vf,
+                   *x264({"crf": 20, "preset": "veryfast"}), *COLOR, "-an", str(f)]
+            clock, shots = time.time(), []
+            ff = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+            for i, buf in enumerate(frames(pool, times, 3 * jobs)):
+                ff.stdin.write(buf)
+                if i in keep:
+                    shots.append((f"{times[i]:.2f} s", to_image(buf, w, h)))
+            ff.stdin.close()
+            if ff.wait():
+                sys.exit(f"ffmpeg failed ({ff.returncode})")
+            sheet = f.with_name(f"{f.stem}-sheet.png")
+            contact_sheet(shots, *sh, sheet)
+            print(f"{rel(f)}  {rel(sheet)}   ({t0:.2f}-{t1:.2f} s: {len(times)} frames {w}x{h} @{fps:g}fps "
+                  f"in {time.time() - clock:.1f}s)")
+            files += [f, sheet]
+    return files
+
+
+def _texts(t):
+    """The text drawn at time t (see text.note), with the audit switched on in this worker."""
+    gfx.AUDIT, textmod.SEEN = True, []
+    _R.image(t)
+    seen, textmod.SEEN = textmod.SEEN, None
+    return seen
+
+
+READABLE, LINGER = 0.5, 0.3  # a piece counts from this opacity on, and only if it stays readable this many seconds
+
+
+def texts(name, fps, jobs, cut):
+    """Every piece of text the film shows, sampled `fps` times a second: its size on screen in design units, when it
+    is readable, and whether it is gradient-filled or letter-spaced; then the film's type scale and its busiest frame.
+    Typing and counting go by faster than LINGER, so only the finished strings are listed."""
+    path = scene_path(name)
+    scene, layers = load(path)
+    apply_cut(scene, cut)
+    sw = getattr(scene, "SIZE", (1280, 720))[0]
+    width = 1920  # sizes come out in design units at any width; this one shares the 3D layer cache with still
+    times = [round(i / fps, 3) for i in range(int(scene.DURATION * fps + 1e-6) + 1)]
+    three.prepare_all(layers, getattr(scene, "FPS", 60), scene.DURATION, width / sw)
+    with mp.get_context("spawn").Pool(min(jobs, len(times)), _init, (str(path), width, None, cut)) as pool:
+        seen = pool.map(_texts, times, chunksize=4)
+
+    pieces, busiest, sets = {}, (0, 0, 0.0), []  # busiest: (characters, pieces, t)
+    for t, items in zip(times, seen):
+        now = [i for i in items if i[6] >= READABLE and i[0].strip()]
+        busy = (sum(len(i[0].replace(" ", "")) for i in now), len(now), t)
+        busiest = max(busiest, busy)
+        sets.append((frozenset(i[0] for i in now), busy))
+        for s, size, weight, mono, ls, on_screen, _, grad in now:
+            p = pieces.setdefault((s, size, weight, mono), {"t": [], "px": [], "ls": ls / size if size else 0, "grad": grad})
+            p["t"].append(t)
+            p["px"].append(on_screen)
+    rows = []  # one row per appearance: the same string shown twice (opening and ending) is two rows
+    for k, p in pieces.items():
+        cuts = [0] + [i for i in range(1, len(p["t"])) if p["t"][i] - p["t"][i - 1] > 1.5 / fps] + [len(p["t"])]
+        for a, b in zip(cuts, cuts[1:]):
+            if b - a >= LINGER * fps - 1e-6:
+                rows.append((p["t"][a], p["t"][b - 1], round(sorted(p["px"][a:b])[(b - a) // 2]), k, p))
+    rows.sort(key=lambda r: (r[0], -r[2]))
+    label = f"{path.stem}" + (f" (cut {cut})" if cut else "")
+    print(f"{label}: text readable for {LINGER} s or more, sampled at {fps:g} fps; sizes in design units ({sw} wide)\n")
+    if not rows:
+        print("no text")
+        return
+    steps = []  # sizes within 5% of each other are one step (a slow push-in, rounding)
+    for size in sorted({r[2] for r in rows}, reverse=True):
+        if steps and size >= steps[-1][-1] / 1.05:
+            steps[-1].append(size)
+        else:
+            steps.append([size])
+    print(f"type scale: {len(steps)} step{'s' * (len(steps) != 1)}")
+    for st in steps:
+        shown = [r[3][0] for r in rows if r[2] in st]
+        names = " · ".join(dict.fromkeys(s if len(s) <= 18 else s[:17] + "…" for s in shown))
+        print(f"  {'/'.join(map(str, st)):>9}  {len(shown):3} × {names[:90]}")
+    close = [f"{a[-1]}/{b[0]}" for a, b in zip(steps, steps[1:]) if a[-1] / b[0] < 1.25]
+    if close:
+        print(f"less than 1.25x apart, so they read as one size set unevenly: {', '.join(close)}")
+    small = steps[-1][-1]
+    print(f"smallest: {small}, about {small * 340 / sw:.0f} px where the film is shown 340 px wide (a GIF in a phone article)")
+    k = max(1, round(0.3 * fps))  # a held picture: the same text readable 0.3 s before and after (not a crossfade)
+    held = [busy for i, (st, busy) in enumerate(sets) if 0 < i - k and i + k < len(sets)
+            and sets[i - k][0] == st == sets[i + k][0]]
+    print(f"busiest frame: {busiest[2]:.2f} s, {busiest[1]} pieces, {busiest[0]} characters")
+    if held and (h := max(held))[0] < busiest[0]:
+        print(f"busiest held picture: {h[2]:.2f} s, {h[1]} pieces, {h[0]} characters (the busiest is mid-transition)")
+    print()
+    for t0, t1, size, (s, _, weight, _), p in rows:
+        flags = " ".join(f for f, on in (("gradient", p["grad"]), ("tracked", p["ls"] > 0.04)) if on)
+        print(f"  {t0:6.2f}–{t1:6.2f}  {size:4} w{weight}  {flags:16} {s}")
+
+
+def shot(url, out, width, height, scale, wait):
+    """A web page as an image, for a film's material: the product site, its docs, the local dev server, any public
+    page. Headless Chromium (the one 3D layers use) loads it at width x height CSS px, lets its scripts run for
+    `wait` ms of virtual time, and saves the viewport at `scale` px per CSS px -> out."""
+    out = out.resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    TEMP.mkdir(parents=True, exist_ok=True)
+    profile = tempfile.mkdtemp(prefix="chrome-", dir=TEMP)
+    try:
+        subprocess.run([three.chrome(), "--headless=new", "--no-first-run", "--no-default-browser-check", "--mute-audio",
+                        "--hide-scrollbars", f"--user-data-dir={profile}", f"--window-size={width},{height}",
+                        f"--force-device-scale-factor={scale:g}", f"--virtual-time-budget={wait}",
+                        f"--screenshot={out}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    if not out.exists():
+        sys.exit(f"{url}: no screenshot (is the address right, and the page reachable?)")
+    img = skia.Image.MakeFromEncoded(skia.Data.MakeFromFileName(str(out)))
+    print(f"{rel(out) if out.is_relative_to(ROOT) else out}  {img.width()}x{img.height()}  ({url})")
 
 
 def describe(f):
@@ -670,6 +835,28 @@ def main(argv=None):
     s.add_argument("--sheet", action="store_true", help="contact sheet of 20 evenly spaced frames")
     s.add_argument("--jobs", "-j", type=int, default=os.cpu_count())
     s.add_argument("--cut", help="another timeline for the same pictures, if the scene defines CUTS")
+    e = sub.add_parser("example", help="a quick look before exporting: small MP4 + contact sheet of the film, of "
+                                       "sections or of a span -> out/temp/example/")
+    e.add_argument("args", nargs="*", help="[scene] [section ...]")
+    e.add_argument("--from", dest="start", help="start of the span: seconds or a beat (default 0)")
+    e.add_argument("--to", dest="end", help="end of the span: seconds or a beat (default the end)")
+    e.add_argument("--cut", help="another timeline for the same pictures, if the scene defines CUTS")
+    e.add_argument("--width", type=int, default=960)
+    e.add_argument("--fps", type=float, default=30)
+    e.add_argument("--jobs", "-j", type=int, default=os.cpu_count())
+    e.add_argument("--open", action="store_true", help="open the first file written (macOS)")
+    x = sub.add_parser("text", help="every piece of text on screen: size, time, style; the type scale, the busiest frame")
+    x.add_argument("scene", nargs="?", help="scene (default: the first in scenes/)")
+    x.add_argument("--fps", type=float, default=10, help="samples per second (default 10)")
+    x.add_argument("--jobs", "-j", type=int, default=os.cpu_count())
+    x.add_argument("--cut", help="another timeline for the same pictures, if the scene defines CUTS")
+    h = sub.add_parser("shot", help="a web page as an image, for a film's material (headless Chromium)")
+    h.add_argument("url", help="address: the product site, docs, http://localhost:5173/..., any public page")
+    h.add_argument("out", type=pathlib.Path, help="image file, usually assets/<film>/<name>.png")
+    h.add_argument("--width", type=int, default=1440, help="viewport width in CSS px (default 1440)")
+    h.add_argument("--height", type=int, default=900, help="viewport height in CSS px (default 900)")
+    h.add_argument("--scale", type=float, default=2, help="px per CSS px (default 2)")
+    h.add_argument("--wait", type=int, default=6000, help="ms of virtual time for the page's scripts (default 6000)")
     sub.add_parser("probe", help="codec, size, frame rate, duration, bit rate and file size of every deliverable in out/")
     k = sub.add_parser("peek", help="contact sheet of an output video or GIF -> out/temp/peek/, to look at what was made")
     k.add_argument("files", nargs="+", type=pathlib.Path, help="paths, or paths relative to out/")
@@ -699,6 +886,18 @@ def main(argv=None):
         args = list(o.args)
         name = args.pop(0) if args and not args[0].replace(".", "", 1).isdigit() else all_scenes()[0]
         still(name, [float(t) for t in args], o.width, o.jobs, o.cut, o.sheet)
+    elif o.cmd == "example":
+        args = list(o.args)
+        name = args.pop(0) if args and (args[0].endswith(".py") or (SCENES / f"{args[0]}.py").exists()) else None
+        if name is None and not (name := next(iter(all_scenes()), None)):
+            sys.exit("no scenes yet: write scenes/<name>.py (the skill in .claude/skills/motion-film/ shows how)")
+        files = example(name, args, o.start, o.end, o.cut, o.width, o.fps, o.jobs)
+        if o.open and files and sys.platform == "darwin":
+            subprocess.run(["open", str(files[0])])
+    elif o.cmd == "text":
+        texts(o.scene or all_scenes()[0], o.fps, o.jobs, o.cut)
+    elif o.cmd == "shot":
+        shot(o.url, o.out, o.width, o.height, o.scale, o.wait)
     elif o.cmd == "probe":
         probe()
     elif o.cmd == "peek":

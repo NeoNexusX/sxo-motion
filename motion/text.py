@@ -6,15 +6,18 @@ smoothing" (thicker strokes), and Skia's cached glyph masks add a contrast boost
 Chrome's `-webkit-font-smoothing: antialiased` text measured ~8-15% lighter than either; filled outlines match it
 (same ink within 1%), stay sharp under 3D transforms, and take any paint (gradients, alpha) directly.
 """
+import math
 import struct
 from functools import cache, lru_cache
 
 import skia
 import uharfbuzz as hb
 
+from . import gfx
 from .gfx import ASSETS, color
 
 SANS, MONO = "Poppins", "JetBrainsMono"  # assets/fonts/<Family>-<weight>.woff2|.ttf|.otf; a scene may pick others
+SEEN = None  # `motion text` sets a list here: every piece of text drawn on screen, see note()
 FALLBACK = ("PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei",  # CJK: first installed wins
             "Apple Symbols", "Noto Sans Symbols 2", "Segoe UI Symbol")
 
@@ -173,6 +176,23 @@ def measure(s, size, weight=400, mono=False, ls=0.0):
     return shape(s, size, weight, mono, ls).x[-1] if s else 0.0
 
 
+def note(c, s, size, weight, mono, ls, alpha, x, y, w, gradient=False):
+    """For `motion text`: record a piece of text if any of it is inside the clip, with its size on screen in design
+    units (the canvas transforms applied, DPR taken out) and its opacity times that of the enclosing layer() groups.
+    Drawing does not depend on it; SEEN is None unless the text audit runs."""
+    m = c.getTotalMatrix()
+    box = m.mapRect(skia.Rect.MakeLTRB(x, y - size, x + max(w, 1.0), y + 0.3 * size))
+    if not box.intersect(skia.Rect.Make(c.getDeviceClipBounds())):
+        return
+    a, b = m.mapXY(x, y), m.mapXY(x, y - size)
+    on_screen = math.hypot(a.x() - b.x(), a.y() - b.y()) / (gfx.PX[-1] if gfx.PX else gfx.DPR)
+    SEEN.append((s, size, weight, mono, ls, round(on_screen, 2), round(alpha * gfx.OPACITY[-1], 3), gradient))
+
+
+def _alpha(col):
+    return ((color(col) >> 24) & 255) / 255
+
+
 def text(c, x, y, s, size, weight=400, color="#fff", mono=False, ls=0.0, align="left", paint=None):
     """One line with its baseline at y; x is the left / center / right edge. paint (e.g. a gradient shader)
     overrides color. Returns the width."""
@@ -186,6 +206,8 @@ def text(c, x, y, s, size, weight=400, color="#fff", mono=False, ls=0.0, align="
         p = skia.Paint(paint)
         if (sh_ := p.getShader()) is not None:
             p.setShader(sh_.makeWithLocalMatrix(skia.Matrix.Translate(-x0, -y)))
+    if SEEN is not None:
+        note(c, s, size, weight, mono, ls, p.getAlphaf(), x0, y, w, gradient=p.getShader() is not None)
     c.save()
     c.translate(x0, y)
     for path in sh.paths:
@@ -258,6 +280,22 @@ def _norm(r):
     return (d["text"], d["size"], d.get("weight", 400), d.get("color", "#fff"), d.get("mono", False), d.get("ls", 0.0), d.get("shift", 0.0))
 
 
+def _note_runs(c, x, y, runs, lines, step, alpha):
+    """note() each run of a paragraph: the characters of it that are showing, placed at its first glyph."""
+    chars, shown = "".join(r[0] for r in runs), {}
+    for li, glyphs in enumerate(lines):
+        for ri, tf, size, gid, gx, gy, ci in glyphs:
+            a = 1.0 if alpha is None else max(0.0, min(1.0, alpha(ci)))
+            if a > 0:
+                d = shown.setdefault(ri, [set(), 0.0, x + gx, y + li * step + gy])
+                d[0].add(ci)
+                d[1] = max(d[1], a)
+    for ri, (idx, a, gx, gy) in shown.items():
+        s, size, weight, col, mono, ls, _ = runs[ri]
+        s = "".join(chars[i] for i in sorted(idx))
+        note(c, s, size, weight, mono, ls, a * _alpha(col), gx, gy, measure(s, size, weight, mono, ls))
+
+
 def rich(c, x, y, runs, width=None, lh=1.5, alpha=None):
     """Mixed-style paragraph; first baseline at y, lines lh * (first run's size) apart.
     runs: (text, size, weight, color, mono, ls, shift) tuples or dicts; shift < 0 raises (superscript).
@@ -265,6 +303,8 @@ def rich(c, x, y, runs, width=None, lh=1.5, alpha=None):
     runs = tuple(_norm(r) for r in runs)
     lines = _layout(runs, width)
     step = lh * runs[0][1]
+    if SEEN is not None:
+        _note_runs(c, x, y, runs, lines, step, alpha)
     for li, glyphs in enumerate(lines):
         groups = {}
         for ri, tf, size, gid, gx, gy, ci in glyphs:

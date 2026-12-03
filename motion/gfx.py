@@ -17,6 +17,9 @@ ASSETS = ROOT / "assets"
 OUT = ROOT / "out"
 TEMP = OUT / "temp"  # whatever is not a deliverable: drafts, stills, 3D layer frames, palettes
 DPR = 1.0  # device pixels per design unit, set by the renderer (1.5 for a 1280-unit stage at 1920x1080)
+OPACITY = [1.0]  # opacity of the enclosing layer() groups; `motion text` reads it to tell readable text from faded
+AUDIT = False  # set by `motion text`: once() redraws every frame, so text inside it is seen at every time
+PX = []  # px per design unit of the offscreen surfaces being drawn into (innermost last); the stage itself is DPR
 
 # ---------------------------------------------------------------- color
 
@@ -169,9 +172,11 @@ def layer(c, alpha=1.0, blur=0.0, brightness=1.0, saturate=1.0, blend=None, boun
         if blend is not None:
             p.setBlendMode(blend)
         c.saveLayer(skia.Rect(*bounds) if bounds else None, p)
+    OPACITY.append(OPACITY[-1] * max(0.0, min(1.0, alpha)))
     try:
         yield c
     finally:
+        OPACITY.pop()
         c.restore()
 
 
@@ -274,6 +279,28 @@ def draw_svg(c, src, x, y, w, h, col=None, alpha=1.0):
     c.drawPicture(svg(src, w, h, col), skia.Matrix.Translate(x, y), paint(alpha=alpha) if alpha < 1 else None)
 
 
+@contextmanager
+def readable(a):
+    """Bookkeeping for `motion text` only, nothing is drawn differently: text drawn inside counts as a times as
+    readable (0 for a copy that is blurred out of focus, a copy's alpha when it is drawn faded later)."""
+    OPACITY.append(OPACITY[-1] * max(0.0, min(1.0, a)))
+    try:
+        yield
+    finally:
+        OPACITY.pop()
+
+
+@contextmanager
+def offscreen(s):
+    """Mark drawing into an offscreen surface at s px per design unit (raster() does it), so sizes measured on its
+    canvas (the text audit) come out in design units of the drawing, not of that surface."""
+    PX.append(s)
+    try:
+        yield
+    finally:
+        PX.pop()
+
+
 def raster(w, h, draw, scale=None, pad=0.0):
     """Rasterize draw(canvas) for the box (-pad, -pad, w + pad, h + pad) at `scale` px per unit (default DPR).
     Returns the image; draw it back with draw_image(c, img, -pad, -pad, w + 2 * pad, h + 2 * pad)."""
@@ -282,7 +309,8 @@ def raster(w, h, draw, scale=None, pad=0.0):
     cv = surf.getCanvas()
     cv.scale(s, s)
     cv.translate(pad, pad)
-    draw(cv)
+    with offscreen(s):
+        draw(cv)
     return surf.makeImageSnapshot()
 
 
@@ -290,7 +318,9 @@ _ONCE = {}
 
 
 def once(key, w, h, draw, scale=None):
-    """raster() cached per process, for layers that never change (ambient glows, vignette, blurred backdrops)."""
+    """raster() cached per process, for layers that never change (a background, a still interface, a data image)."""
+    if AUDIT:
+        return raster(w, h, draw, scale)
     k = (key, w, h, scale or DPR)
     if k not in _ONCE:
         _ONCE[k] = raster(w, h, draw, scale)

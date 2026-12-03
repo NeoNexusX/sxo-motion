@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: toolbox-demo-wechat
-expected_outcome: |
-  新片子 scenes/toolbox-demo.py 和设计文档 scenes/toolbox-demo.md；按 motion.yaml 导出了 web、wechat、video 三组成品，公众号 GIF 在 10 MB、300 帧以内；画面讲的是工具箱分区折叠和参数说明，内容来自那篇新闻；交付前看过渲染出来的画面，交付说明列出了成品和占位数据。
-context:
-  scaffold_script: place-files.sh
