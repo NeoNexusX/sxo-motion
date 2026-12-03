@@ -162,6 +162,7 @@ uv run motion still --sheet <名>                 # 20 格联系表 → out/temp
 uv run motion still <名> 1.5 6.2 [--width 1920]  # 单帧
 uv run motion text <名> [--fps 10]                # 全片的字：字号几档、最忙的一帧、每段字的时段
 uv run motion example <名> [节 ...] [--from 起 --to 止]  # 给用户看的小样：MP4 和联系表 → out/temp/example/
+uv run motion audio <名> [--cut full] [--open]    # 画面定稿后配乐：WAV、DAW 草稿图 PNG/HTML 与带声小样
 uv run motion shot <网址> assets/<名>/<图>.png [--width 1440]  # 把网页截成素材（无头 Chromium）
 uv run motion render <名> --draft [--open]       # 草稿 → out/temp/draft/
 uv run motion render <名> [-p web,wechat,video]  # 成品，规格见 motion.yaml

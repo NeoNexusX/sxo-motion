@@ -29,11 +29,11 @@ default: [web, wechat, video]
 
 profiles:
 
-  # ── 网页 <video>：只要 WebM，两档分辨率，大屏 1080p，手机 720p ───────────
+  # ── 网页 <video>：只要 WebM，两档分辨率，大屏 1080p，手机 720p（网页自动循环默认静音） ─
   web:
     video:
-      - {file: "web/{scene}-1080p.webm", codec: vp9, width: 1920, fps: 60, crf: 44, speed: 2}
-      - {file: "web/{scene}-720p.webm",  codec: vp9, width: 1280, fps: 60, crf: 44, speed: 2}
+      - {file: "web/{scene}-1080p.webm", codec: vp9, width: 1920, fps: 60, crf: 44, speed: 2, audio: false}
+      - {file: "web/{scene}-720p.webm",  codec: vp9, width: 1280, fps: 60, crf: 44, speed: 2, audio: false}
 
   # ── 公众号：按小节分文件夹放 GIF，外加封面和结尾图 ──────────────────────
   wechat:
@@ -63,10 +63,10 @@ profiles:
         max_frames: 300
         max_pixels: 200000000
 
-  # ── 视频：1080p。full/ 完整的一条，sections/ 按小节切开（都从同一遍渲染里编码） ──
+  # ── 视频：1080p。full/ 完整的一条，sections/ 按小节切开（有 .audio.py 时自动合入 AAC 音轨） ──
   video:
     video:
-      - {file: "video/full/{scene}-1080p.mp4", codec: h264, width: 1920, fps: 60, crf: 18, preset: slow}
+      - {file: "video/full/{scene}-1080p.mp4", codec: h264, width: 1920, fps: 60, crf: 18, preset: slow, audio: true}
       - file: "video/sections/{scene}-{section}-1080p.mp4"
         sections: true
         fade: 0.3              # 单独播放时首尾不突兀。写 0 就是原片里的一段，不淡入淡出
@@ -75,11 +75,12 @@ profiles:
         fps: 60
         crf: 18
         preset: slow
+        audio: true
 
   # ── 草稿：改完画面先看节奏 ──────────────────────────────────────────────
   draft:
     video:
-      - {file: "temp/draft/{scene}.mp4", codec: h264, width: 960, fps: 30, crf: 20, preset: veryfast}
+      - {file: "temp/draft/{scene}.mp4", codec: h264, width: 960, fps: 30, crf: 20, preset: veryfast, audio: true}
 
 
 # ── 每一项可以写什么 ────────────────────────────────────────────────────────
@@ -94,6 +95,7 @@ profiles:
 #   bufsize   h264 计算峰值码率的窗口，默认 maxrate × 2
 #   preset    h264 编码速度：越慢，同样体积越清晰（veryfast、fast、medium、slow、veryslow）
 #   speed     vp9 编码速度 0–5：越小越慢、越好
+#   audio     true：若存在 scenes/<名>.audio.py 则合入音轨（MP4 用 AAC 192k，WebM 用 Opus 128k）；false：静音
 #
 # video 和 gif 都能写：
 #   cut       用哪份时间轴（默认 full）

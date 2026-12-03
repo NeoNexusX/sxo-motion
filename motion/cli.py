@@ -46,7 +46,7 @@ import numpy as np
 import skia
 import yaml
 
-from . import gfx, three
+from . import audio as audiomod, gfx, three
 from .text import text
 
 textmod = importlib.import_module(".text", __package__)  # the module: the package's own `text` is the function
@@ -61,7 +61,7 @@ TAG = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv
 VIDEO_WIDTH, GIF_WIDTH, GIF_FPS = 1920, 1280, 20  # defaults for outputs that leave them out
 SPAN = {"sections", "from", "to", "fade", "hold"}  # what plays: the whole cut, part of it, or one file per section
 KEYS = {  # what each kind of output may set; anything else is a typo and stops the run before it renders
-    "video": {"file", "cut", "codec", "width", "fps", "crf", "bitrate", "maxrate", "bufsize", "preset", "speed"} | SPAN,
+    "video": {"file", "cut", "codec", "width", "fps", "crf", "bitrate", "maxrate", "bufsize", "preset", "speed", "audio"} | SPAN,
     "poster": {"file", "cut", "t", "width", "aspect", "quality"},
     "gif": {"file", "cut", "width", "fps", "colors", "dither", "bayer_scale", "stats", "max_mb", "max_frames",
             "max_pixels"} | SPAN,
@@ -125,6 +125,7 @@ def check(kind, o, where):
         need(picked or "{section}" not in o["file"], "file: {section} without sections")
         need(seconds(o, "fade", "hold"), "fade, hold: seconds")
     if kind == "video":
+        need(o.get("audio") in (None, True, False), "audio: true or false")
         need(o.get("codec") in ENCODERS, f"codec: {' or '.join(ENCODERS)}")
         need(("crf" in o) != ("bitrate" in o), "set crf (constant quality) or bitrate (average), one of the two")
         need(type(o.get("crf", 0)) in (int, float), "crf: a number")
@@ -197,7 +198,68 @@ def scene_path(name):
 
 
 def all_scenes():
-    return sorted(p.stem for p in SCENES.glob("*.py") if not p.name.startswith("_"))
+    return sorted(p.stem for p in SCENES.glob("*.py") if not p.name.startswith("_") and not p.name.endswith(".audio.py"))
+
+
+def audio_path(scene_file):
+    return scene_file.with_name(f"{scene_file.stem}.audio.py")
+
+
+def load_audio_module(path):
+    spec = importlib.util.spec_from_file_location("audio_" + path.stem.replace("-", "_").replace(".", "_"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def render_audio_for(scene_file, cut=None, write_drafts=False):
+    """Render scenes/<name>.audio.py for `scene_file` into out/temp/audio/ -> (wav_path, score, mix)."""
+    ap = audio_path(scene_file)
+    if not ap.exists():
+        sys.exit(f"{rel(ap)}: no audio script yet (write scenes/{scene_file.stem}.audio.py after video is locked)")
+    scene, _ = load(scene_file)
+    cut = pick_cut(scene, cut, "--cut", strict=bool(cut))
+    apply_cut(scene, cut)
+    stem = scene_file.stem if cut in (None, "full") else f"{scene_file.stem}-{cut}"
+    mod = load_audio_module(ap)
+    sc = mod.score(scene, cut)
+    t0 = time.time()
+    stems, backend = audiomod.render_score_stems(sc)
+    mix = audiomod.mix_score(sc, stems, backend)
+    out_dir = TEMP / "audio"
+    wav_p = audiomod.save_wav(mix.master, out_dir / f"{stem}.wav", mix.sr)
+    png_p = html_p = None
+    if write_drafts:
+        png_p = audiomod.render_timeline_png(sc, mix, out_dir / f"{stem}-timeline.png")
+        html_p = audiomod.render_timeline_html(sc, mix, out_dir / f"{stem}-timeline.html")
+    elapsed = time.time() - t0
+    print(f"audio {stem}: {sc.duration:.2f}s @{sc.bpm:g}bpm ({backend}), {mix.lufs:.1f} LUFS, peak {mix.peak_dbtp:.1f} dBTP in {elapsed:.1f}s")
+    return wav_p, png_p, html_p, sc, mix, stem
+
+
+def cmd_audio(name, cut=None, open_html=False):
+    """Render audio mix + DAW draft PNG & interactive HTML, and mux onto existing example MP4 without re-rendering video."""
+    path = scene_path(name)
+    if not path.exists():
+        sys.exit(f"{rel(path)}: no such scene (scenes: {', '.join(all_scenes()) or 'none yet'})")
+    wav_p, png_p, html_p, sc, mix, stem = render_audio_for(path, cut, write_drafts=True)
+    print(f"  {rel(wav_p)}")
+    print(f"  {rel(png_p)}")
+    print(f"  {rel(html_p)}")
+    ex_mp4 = TEMP / "example" / f"{stem}.mp4"
+    if ex_mp4.exists():
+        mux_mp4 = TEMP / "example" / f"{stem}-audio.mp4"
+        cmd = [
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(ex_mp4), "-i", str(wav_p),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+            str(mux_mp4),
+        ]
+        subprocess.run(cmd, check=True)
+        print(f"  {rel(mux_mp4)}  (muxed onto existing example without re-rendering video)")
+    if open_html and sys.platform == "darwin":
+        subprocess.run(["open", str(html_p)])
 
 
 def load(path):
@@ -482,13 +544,18 @@ def video_pass(path, cut, items, jobs, stage, scene_fps):
     n = round(scene.DURATION * pfps)
     files = []
     if videos:
+        want_audio = any(o.get("audio") for _, _, o, _ in videos) and audio_path(path).exists()
+        wav_p = render_audio_for(path, cut, write_drafts=False)[0] if want_audio else None
         cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", *raw_input_args(pw, ph, pfps)]
+        if wav_p:
+            cmd += ["-i", str(wav_p)]
         for where, stem, o, clips in videos:
             w, fps = o.get("width", VIDEO_WIDTH), o.get("fps", scene_fps)
             h = even(w * sh / sw)
             if pfps % fps:
                 print(f"note: {where}: {fps:g} fps does not divide {pfps:g}, so the frames kept are unevenly spaced")
             size = f"{w}:{h}:" if (w, h) != (pw, ph) else ""
+            use_audio = bool(wav_p and o.get("audio"))
             for section, t0, t1, hold in clips:
                 a, b = round(t0 * pfps), min(n, round(t1 * pfps))
                 vf = [] if (a, b) == (0, n) else [f"trim=start_frame={a}:end_frame={b}", "setpts=PTS-STARTPTS"]
@@ -496,7 +563,22 @@ def video_pass(path, cut, items, jobs, stage, scene_fps):
                 vf += ([f"fps={fps:g}"] if fps != pfps else []) + [
                     f"scale={size}flags=lanczos+accurate_rnd:out_color_matrix=bt709:out_range=tv", "format=yuv420p", TAG]
                 f = target(o["file"], stem, section)
-                cmd += ["-map", "0:v", "-vf", ",".join(vf), *ENCODERS[o["codec"]](o), *COLOR, "-an", str(f)]
+                if use_audio:
+                    af = []
+                    if (a, b) != (0, n):
+                        af += [f"atrim=start={t0:.6f}:end={t1:.6f}", "asetpts=PTS-STARTPTS"]
+                    if hold > 0:
+                        af.append(f"apad=pad_dur={hold:.6f}")
+                    fd = o.get("fade", 0)
+                    span_d = (t1 - t0) + hold
+                    if fd > 0:
+                        af.append(f"afade=t=in:st=0:d={fd:.6f}")
+                        af.append(f"afade=t=out:st={max(0.0, span_d - fd):.6f}:d={fd:.6f}")
+                    acodec = ["-c:a", "libopus", "-b:a", "128k"] if o["codec"] == "vp9" else ["-c:a", "aac", "-b:a", "192k"]
+                    a_args = (["-af", ",".join(af)] if af else []) + acodec + ["-shortest"]
+                    cmd += ["-map", "0:v", "-map", "1:a", "-vf", ",".join(vf), *ENCODERS[o["codec"]](o), *COLOR, *a_args, str(f)]
+                else:
+                    cmd += ["-map", "0:v", "-vf", ",".join(vf), *ENCODERS[o["codec"]](o), *COLOR, "-an", str(f)]
                 files.append(f)
         t0 = time.time()
         label = f"{path.stem}{'' if cut in (None, 'full') else f' ({cut})'}  {pw}x{ph} @{pfps:g}fps"
@@ -850,6 +932,10 @@ def main(argv=None):
     x.add_argument("--fps", type=float, default=10, help="samples per second (default 10)")
     x.add_argument("--jobs", "-j", type=int, default=os.cpu_count())
     x.add_argument("--cut", help="another timeline for the same pictures, if the scene defines CUTS")
+    au = sub.add_parser("audio", help="render scenes/<name>.audio.py -> WAV, DAW timeline PNG & interactive HTML, and mux onto example MP4")
+    au.add_argument("scene", nargs="?", help="scene (default: the first in scenes/)")
+    au.add_argument("--cut", help="render audio for this cut (default: full)")
+    au.add_argument("--open", action="store_true", help="open the interactive HTML timeline in the browser (macOS)")
     h = sub.add_parser("shot", help="a web page as an image, for a film's material (headless Chromium)")
     h.add_argument("url", help="address: the product site, docs, http://localhost:5173/..., any public page")
     h.add_argument("out", type=pathlib.Path, help="image file, usually assets/<film>/<name>.png")
@@ -896,6 +982,8 @@ def main(argv=None):
             subprocess.run(["open", str(files[0])])
     elif o.cmd == "text":
         texts(o.scene or all_scenes()[0], o.fps, o.jobs, o.cut)
+    elif o.cmd == "audio":
+        cmd_audio(o.scene or all_scenes()[0], o.cut, o.open)
     elif o.cmd == "shot":
         shot(o.url, o.out, o.width, o.height, o.scale, o.wait)
     elif o.cmd == "probe":

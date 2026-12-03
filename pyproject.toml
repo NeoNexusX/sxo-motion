@@ -9,6 +9,7 @@ dependencies = [
   "imageio-ffmpeg>=0.6", # ships a static ffmpeg (x264, VP9, WebP) inside the venv, no global install
   "uharfbuzz>=0.57.0",
   "pyyaml>=6",
+  "scipy>=1.18.1",
 ]
 
 [project.scripts]
