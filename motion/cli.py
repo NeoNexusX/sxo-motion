@@ -217,9 +217,12 @@ def render_audio_for(scene_file, cut=None, write_drafts=False):
     ap = audio_path(scene_file)
     if not ap.exists():
         sys.exit(f"{rel(ap)}: no audio script yet (write scenes/{scene_file.stem}.audio.py after video is locked)")
-    scene, _ = load(scene_file)
-    cut = pick_cut(scene, cut, "--cut", strict=bool(cut))
-    apply_cut(scene, cut)
+    if scene_file.exists():
+        scene, _ = load(scene_file)
+        cut = pick_cut(scene, cut, "--cut", strict=bool(cut))
+        apply_cut(scene, cut)
+    else:
+        scene = None
     stem = scene_file.stem if cut in (None, "full") else f"{scene_file.stem}-{cut}"
     mod = load_audio_module(ap)
     sc = mod.score(scene, cut)
@@ -238,26 +241,29 @@ def render_audio_for(scene_file, cut=None, write_drafts=False):
 
 
 def cmd_audio(name, cut=None, open_html=False):
-    """Render audio mix + DAW draft PNG & interactive HTML, and mux onto existing example MP4 without re-rendering video."""
+    """Render audio mix + DAW draft PNG & interactive HTML, and mux onto existing example or rendered MP4 without re-rendering video."""
     path = scene_path(name)
-    if not path.exists():
+    if not path.exists() and not audio_path(path).exists():
         sys.exit(f"{rel(path)}: no such scene (scenes: {', '.join(all_scenes()) or 'none yet'})")
     wav_p, png_p, html_p, sc, mix, stem = render_audio_for(path, cut, write_drafts=True)
     print(f"  {rel(wav_p)}")
     print(f"  {rel(png_p)}")
     print(f"  {rel(html_p)}")
     ex_mp4 = TEMP / "example" / f"{stem}.mp4"
-    if ex_mp4.exists():
+    full_mp4 = OUT / "video" / "full" / f"{stem}-1080p.mp4"
+    src_mp4 = ex_mp4 if ex_mp4.exists() else (full_mp4 if full_mp4.exists() else None)
+    if src_mp4 is not None:
         mux_mp4 = TEMP / "example" / f"{stem}-audio.mp4"
+        mux_mp4.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
             FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(ex_mp4), "-i", str(wav_p),
+            "-i", str(src_mp4), "-i", str(wav_p),
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
             str(mux_mp4),
         ]
         subprocess.run(cmd, check=True)
-        print(f"  {rel(mux_mp4)}  (muxed onto existing example without re-rendering video)")
+        print(f"  {rel(mux_mp4)}  (muxed onto {rel(src_mp4)} without re-rendering video)")
     if open_html and sys.platform == "darwin":
         subprocess.run(["open", str(html_p)])
 

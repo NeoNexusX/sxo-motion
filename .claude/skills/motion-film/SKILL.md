@@ -14,7 +14,7 @@ description: 在 motion 仓库里做动效短片并导出成品：版本公告�
 - **场景契约**：一支片子就是 `scenes/<名>.py`，提供 `SIZE`、`FPS`、`DURATION` 和 `frame(c, t)`。画面只由 t 决定：不读真实时间，不依赖上一帧，随机数用 `hash01()` 这类确定性的。引擎靠这一点多进程乱序出帧、把 GIF 的帧渲染两遍、单独出任意一帧。
 - **成品契约**：成品只由 `uv run motion render <名>` 按仓库根目录的 `motion.yaml` 导出到 `out/web`、`out/wechat`、`out/video`，草稿、小样和中间文件都在 `out/temp`。需要新的成品类型就在 motion.yaml 里加一组，不写一次性的导出脚本。
 - **内容和框架分开**：片子自己的东西只放在 `scenes/<名>.py`、`scenes/<名>.md`、`scenes/<名>.audio.py`、`assets/<名>/`、`web3d/<名>*.js`，这些都不入库（见 .gitignore）。`motion/` 和 `motion.yaml` 是所有片子共用的，只为通用能力改它们。
-- **看过才算完**：命令跑通不等于画面对。交付前看联系表、关键帧和每个小节的首尾。
+- **看过、听过才算完**：命令跑通不等于画面和声音对。画面交付前看联系表、关键帧和每个小节的首尾；配乐交付前**既看音频草稿图 PNG，又直接用 `read_file` 亲耳试听生成的 WAV**，绝不盲交未试听的音轨。
 
 其余都由你决定：讲什么、分几节、多长、用哪种风格、什么镜头、要不要 3D、要不要 GIF 版。
 
@@ -112,19 +112,19 @@ uv run motion example <名> 2-roi          # 只出改到的那一节；--from�
 
 **只在用户确认画面小样定稿后再开始配乐**（不要在画面还在大改时反复重配）。
 
-1. **分析脚本与分段**：通读定稿的 `scenes/<名>.py`（`CUTS`、`SECTIONS`、`DURATION` 与每个动画动作）及设计文档，把整片划分为若干音乐段落（`Act`），规划不同段落的配器密度对比与转折点。
-2. **确立配乐风格与编曲底线**：从 [audio-styles/](audio-styles/README.md) 选一份风格指南（默认 [Apple](audio-styles/apple.md)：**指弹电贝斯独奏主线 + 原声架子鼓 + 闷音切分吉他 + 马林巴点睛 + 轻量电钢 Rhodes**，少管弦乐、去掉冗余清音吉他），用对应组件（`motion.audio.styles.apple`），并严格遵守四条编曲底线：
+1. **分析脚本与分段**：通读定稿的 `scenes/<名>.py`（`CUTS`、`SECTIONS`、`DURATION` 与每个动画动作）及设计文档，把整片划分为若干音乐段落（`Act`），规划不同段落的配器密度对比与转折点。若针对已渲染好的成片（`out/video/full/<名>-1080p.mp4`，已无对应 `.py`）补配乐，先用 `motion peek` 抽帧或查历史提交确认精确毫秒时间轴，再写支持 `scene=None` 的独立 `scenes/<名>.audio.py`。
+2. **确立配乐风格与编曲底线**：从 [audio-styles/](audio-styles/README.md) 选一份风格指南（默认 [Apple](audio-styles/apple.md)，也可按参考曲风格以 `GM 26 Jazz Guitar` + `GM 33 Finger Bass` 组合定制），并严格遵守四条编曲底线：
    - **全局不断拍网格**：全片音乐轨锁定同一条连续节拍网格（`grid_origin=0.0`），切段按最近整拍/整小节进出，**严禁在非整拍小数秒重置鼓点或律动相位**；
-   - **单颗粒律动接力**：同一时刻最多只让一个高频切分/颗粒声部在跑（如左声道马林巴与右声道闷音吉他错峰接力），把居中声场留给贝斯主线与架子鼓，避免中频杂乱打架；
+   - **单颗粒律动接力**：同一时刻最多只让一个高频切分/颗粒声部在跑（如左声道马林巴与右声道吉他错峰接力），把居中声场留给贝斯与架子鼓，避免中频杂乱打架；
    - **段间无缝衔接**：段落切换靠原声鼓过门（2 拍 Fill）+ 和声解决（如属和弦→主和弦）与配器加减法，**不在中途强行截断或挖响度坑**；
-   - **落版呼吸坑**：只在最终落版前留 1 拍干脆收鼓 + 柔和呼吸坑（`Dip`），让落版自然豁然开朗；拟音严格卡画面毫秒且克制融入混音。
-3. **写配乐脚本并出音频草稿图与带声小样**：写 `scenes/<名>.audio.py`（直接引用 `scene.T` 节拍名），运行：
+   - **落版呼吸坑与清晰拟音**：只在最终落版前留 1 拍干脆收鼓 + 柔和呼吸坑（`Dip`），让落版自然豁然开朗；拟音严格卡画面毫秒，电平保持清晰可辨（约 `-4 ~ -5.5 dB`），不压过乐队也不被淹没。
+3. **选音色先盲听、出草稿并亲耳验收**：写 `scenes/<名>.audio.py`（引用 `scene.T` 节拍名；采用非默认 GM 音色时先出 2 秒短试听带用 `read_file` 试听避坑），运行：
 
 ```bash
-uv run motion audio <名>              # 输出 WAV、PNG 音频草稿图、交互式 HTML 试听器，并无损合入已有 example 视频（-audio.mp4）
+uv run motion audio <名>              # 输出 WAV、PNG 音频草稿图、交互式 HTML 试听器，并无损合入已有 example 或 full 成片视频（-audio.mp4）
 ```
 
-用 Read 检查 `out/temp/audio/<名>-timeline.png`（确认段落对齐、配器层次、转折呼吸坑与实测响度 dB 曲线），再把草稿图、交互式 HTML 和 `out/temp/example/<名>-audio.mp4` 交给用户试听调整。详见 [references/audio.md](references/audio.md)。
+**交付给用户前必须先用 `read_file` 完成双检**：① 读 `out/temp/audio/<名>.wav` 亲耳验收音色真实度、音域自然度与拟音清晰度（排查塑料采样、音域过低轰头/过高发尖、和弦撞车）；② 看 `out/temp/audio/<名>-timeline.png` 核对段落对齐、配器层次、呼吸坑与实测响度 dB 曲线。通过后再把草稿图、交互式 HTML 和 `out/temp/example/<名>-audio.mp4` 交给用户试听调整。详见 [references/audio.md](references/audio.md)。
 
 ### 9. 导出
 
